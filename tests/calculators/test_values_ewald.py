@@ -385,11 +385,18 @@ def long_range_energy_and_forces(calc, charges, cell, positions):
 
 
 @pytest.mark.parametrize("ortho", generate_orthogonal_transformations())
-@pytest.mark.parametrize("CalculatorClass", [PMECalculator, P3MCalculator])
-def test_mesh_rotation_invariance(CalculatorClass, ortho):
+@pytest.mark.parametrize(
+    ("CalculatorClass", "params"),
+    [
+        (EwaldCalculator, {"lr_wavelength": 0.75}),
+        (PMECalculator, {"mesh_spacing": 0.75}),
+        (P3MCalculator, {"mesh_spacing": 0.75}),
+    ],
+)
+def test_rotation_invariance(CalculatorClass, params, ortho):
     """Rigidly rotating a triclinic system rotates the forces and keeps the energy."""
     charges, positions = random_triclinic_system(seed=0)
-    calc = CalculatorClass(CoulombPotential(smearing=1.0), mesh_spacing=0.75)
+    calc = CalculatorClass(CoulombPotential(smearing=1.0), **params)
     calc.to(dtype=DTYPE)
 
     energy, forces = long_range_energy_and_forces(
