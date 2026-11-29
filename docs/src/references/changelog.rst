@@ -35,6 +35,9 @@ Changed
 
 * ``CalculatorDipole`` raises ``ValueError`` instead of ``AssertionError`` if only
   one of ``smearing`` and ``lr_wavelength`` is set.
+* ``KSpaceFilter.forward`` no longer checks its result for NaNs. The check required a
+  CPU synchronization on every call, and the NaNs it caught in P3M came from the
+  influence function bug fixed in this release.
 
 Fixed
 #####
