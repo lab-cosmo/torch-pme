@@ -23,7 +23,7 @@ import ase.io
 import chemiscope
 import matplotlib.pyplot as plt
 import torch
-from vesin.torch import NeighborList
+from vesin_torch import NeighborList
 
 from torchpme import CombinedPotential, EwaldCalculator, InversePowerLawPotential
 from torchpme.prefactors import eV_A
