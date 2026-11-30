@@ -32,7 +32,7 @@ manipulating atomic structures.
 
 import torch
 import vesin.metatomic
-import vesin.torch
+import vesin_torch
 from metatensor.torch import Labels, TensorBlock, TensorMap
 from metatomic.torch import NeighborListOptions, System
 
@@ -59,7 +59,7 @@ pbc = torch.tensor([True, True, True])
 # of 1 or -1 in units of elementary charges.
 
 cutoff = 4.4
-nl = vesin.torch.NeighborList(cutoff=cutoff, full_list=False)
+nl = vesin_torch.NeighborList(cutoff=cutoff, full_list=False)
 neighbor_indices, neighbor_distances = nl.compute(
     points=positions.to(dtype=torch.float64, device="cpu"),
     box=cell.to(dtype=torch.float64, device="cpu"),
@@ -89,7 +89,7 @@ print("cutoff:", cutoff)
 # <https://luthaf.fr/vesin>`_ and rearrange the results to be suitable for the
 # calculations below.
 
-nl = vesin.torch.NeighborList(cutoff=cutoff, full_list=False)
+nl = vesin_torch.NeighborList(cutoff=cutoff, full_list=False)
 
 neighbor_indices, S, D, neighbor_distances = nl.compute(
     points=positions, box=cell, periodic=True, quantities="PSDd"
