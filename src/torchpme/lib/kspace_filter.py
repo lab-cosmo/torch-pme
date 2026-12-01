@@ -176,7 +176,7 @@ class KSpaceFilter(torch.nn.Module):
 
         filter_hat = mesh_hat * self._kfilter
 
-        result = torch.fft.irfftn(
+        return torch.fft.irfftn(
             filter_hat,
             norm=self._ifft_norm,
             dim=dims,
@@ -185,16 +185,6 @@ class KSpaceFilter(torch.nn.Module):
             # well-defined
             s=mesh_values.shape[-3:],
         )
-
-        if torch.isnan(result).any():
-            raise ValueError(
-                "NaNs detected in the k-space filter result. This are probably caused "
-                "by an unsuitable `mesh_spacing`, resulting in a problematic grid of "
-                f"shape: {list(mesh_values.shape)}. Try adjsuting the grid by using a "
-                "different `mesh_spacing` value."
-            )
-
-        return result
 
     def _prep_kvectors(self, cell: torch.Tensor | None, ns_mesh: torch.Tensor | None):
         if cell is not None:
@@ -305,16 +295,18 @@ class P3MKSpaceFilter(KSpaceFilter):
         ) * self.kernel.kernel_from_k_sq(self._k_sq)
 
     def _compute_influence(self, kvectors: torch.Tensor) -> torch.Tensor:
-        cell_dimensions = torch.linalg.norm(self.cell, dim=1)
-        actual_mesh_spacing = (cell_dimensions / self.ns_mesh).reshape(1, 1, 1, 3)
-
-        kh = kvectors * actual_mesh_spacing
-        U2 = self._charge_assignment(kh)
+        # The assignment function acts along the lattice vectors, so it depends on the
+        # phase of k across one mesh cell along each of them, k·a_i / n_i. The Cartesian
+        # components of k only coincide with this for cells aligned with the axes.
+        U2 = self._charge_assignment(kvectors @ self.cell.T / self.ns_mesh)
         if self.mode == 0:
             # special (much simpler) case for point-charge potentials
             masked = torch.where(U2 == 0, 1.0, U2)
             return torch.where(U2 == 0, 0.0, torch.reciprocal(masked))
 
+        cell_dimensions = torch.linalg.norm(self.cell, dim=1)
+        actual_mesh_spacing = (cell_dimensions / self.ns_mesh).reshape(1, 1, 1, 3)
+        kh = kvectors * actual_mesh_spacing
         D = self._differential_operator(kh, actual_mesh_spacing)
         D_to_4mode = torch.linalg.norm(D, dim=-1) ** (4 * self.mode)
 

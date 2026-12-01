@@ -35,6 +35,9 @@ Changed
 
 * ``CalculatorDipole`` raises ``ValueError`` instead of ``AssertionError`` if only
   one of ``smearing`` and ``lr_wavelength`` is set.
+* ``KSpaceFilter.forward`` no longer checks its result for NaNs. The check required a
+  CPU synchronization on every call, and the NaNs it caught in P3M came from the
+  influence function bug fixed in this release.
 
 Fixed
 #####
@@ -55,6 +58,9 @@ Fixed
 * Slab electrostatic corrections now use the periodic plane's normal and
   perpendicular cell height, preserving energies and forces under rigid rotations
   and nonorthogonal cell choices.
+* ``P3MCalculator`` is now accurate for non-orthogonal cells and invariant under
+  rotations of the system. The P3M influence function used the Cartesian components
+  of the k-vectors instead of their projections on the cell vectors.
 
 `Version 0.5.0 <https://github.com/lab-cosmo/torch-pme/releases/tag/v0.5.0>`_ - 2026-06-30
 ------------------------------------------------------------------------------------------
