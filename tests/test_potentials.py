@@ -488,6 +488,20 @@ def test_spline_potential_cases():
     assert_close(spline.self_contribution(), spline.lr_from_dist(torch.tensor([0.0])))
 
 
+@pytest.mark.parametrize(
+    ("potential_class", "kwargs"),
+    [
+        (CoulombPotential, {"smearing": 1.0}),
+        (InversePowerLawPotential, {"exponent": 2, "smearing": 1.0}),
+        (SplinePotential, {"r_grid": dists, "y_grid": torch.exp(-dists)}),
+    ],
+)
+def test_potential_prefactor(potential_class, kwargs):
+    potential = potential_class(**kwargs).to(dtype=dtype)
+    scaled = potential_class(**kwargs, prefactor=2.0).to(dtype=dtype)
+    assert_close(scaled.from_dist(dists), 2.0 * potential.from_dist(dists))
+
+
 def test_spline_potential_vs_coulomb():
     # the approximation is not super-accurate
 
