@@ -24,7 +24,7 @@ To follow this tutorial, it is assumed that torch-pme has been :ref:`installed
 import chemiscope
 import torch
 from ase import Atoms
-from vesin.torch import NeighborList
+from vesin_torch import NeighborList
 
 from torchpme import EwaldCalculator
 from torchpme.potentials import CoulombPotential

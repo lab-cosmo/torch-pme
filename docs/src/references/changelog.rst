@@ -35,12 +35,18 @@ Changed
 
 * ``CalculatorDipole`` raises ``ValueError`` instead of ``AssertionError`` if only
   one of ``smearing`` and ``lr_wavelength`` is set.
+* ``KSpaceFilter.forward`` no longer checks its result for NaNs. The check required a
+  CPU synchronization on every call, and the NaNs it caught in P3M came from the
+  influence function bug fixed in this release.
 
 Fixed
 #####
 
 * ``InversePowerLawPotential`` can be compiled with TorchScript again with torch
   2.14 and later. ``exp1`` no longer uses a custom ``torch.autograd.Function``.
+* Calculators using an ``InversePowerLawPotential`` (also inside a
+  ``CombinedPotential``) can be compiled with TorchScript again;
+  ``InversePowerLawPotential.pbc_correction`` no longer calls ``super()``.
 * ``CalculatorDipole`` can be compiled with TorchScript.
 * Ewald calculators keep all k-vectors with a wavelength >= ``lr_wavelength``, as
   documented, instead of about half of them. The same ``lr_wavelength`` now uses
@@ -52,6 +58,9 @@ Fixed
 * Slab electrostatic corrections now use the periodic plane's normal and
   perpendicular cell height, preserving energies and forces under rigid rotations
   and nonorthogonal cell choices.
+* ``P3MCalculator`` is now accurate for non-orthogonal cells and invariant under
+  rotations of the system. The P3M influence function used the Cartesian components
+  of the k-vectors instead of their projections on the cell vectors.
 * Batched Ewald evaluation with padded ``kvectors`` gives the same result as
   evaluating each system separately for potentials with a non-zero k = 0 term
   (``InversePowerLawPotential`` with exponent > 3, ``SplinePotential``). The zero

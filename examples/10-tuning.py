@@ -28,7 +28,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-import vesin.torch as vesin
+import vesin_torch
 
 import torchpme
 from torchpme.tuning.pme import PMEErrorBounds, tune_pme
@@ -91,7 +91,7 @@ charges = torch.tensor(
 max_cutoff = 16.0
 
 # use `vesin`
-nl = vesin.NeighborList(cutoff=max_cutoff, full_list=False)
+nl = vesin_torch.NeighborList(cutoff=max_cutoff, full_list=False)
 i, j, S, d = nl.compute(points=positions, box=cell, periodic=True, quantities="ijSd")
 neighbor_indices = torch.stack([i, j], dim=1)
 neighbor_shifts = S

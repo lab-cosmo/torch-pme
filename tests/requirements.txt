@@ -4,4 +4,4 @@ pytest
 pytest-cov
 pytest-doctestplus
 scipy
-vesin >= 0.3.0
+vesin >= 0.6.0

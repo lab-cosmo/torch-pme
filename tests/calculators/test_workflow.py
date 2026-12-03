@@ -14,6 +14,7 @@ from torchpme import (
     Calculator,
     CoulombPotential,
     EwaldCalculator,
+    InversePowerLawPotential,
     P3MCalculator,
     PMECalculator,
 )
@@ -249,14 +250,21 @@ class TestWorkflow:
             CalculatorClass(**params)
 
 
-def test_kspace_filter_error_catch():
-    interpolation_nodes = 5
-
-    calculator = P3MCalculator(
+def test_p3m_skewed_cell():
+    """
+    P3M used to return NaNs for this strongly skewed cell in float32 (see #182). The
+    result has to be finite and agree with Ewald.
+    """
+    p3m = P3MCalculator(
         potential=CoulombPotential(smearing=1, exclusion_radius=4.5),
-        interpolation_nodes=interpolation_nodes,
+        interpolation_nodes=5,
         full_neighbor_list=True,
         mesh_spacing=0.5,
+    )
+    ewald = EwaldCalculator(
+        potential=CoulombPotential(smearing=1, exclusion_radius=4.5),
+        full_neighbor_list=True,
+        lr_wavelength=0.25,
     )
 
     charges = torch.ones([4, 1])
@@ -272,17 +280,101 @@ def test_kspace_filter_error_catch():
     neighbor_indices = torch.zeros((0, 2), dtype=torch.int64)
     neighbor_distances = torch.zeros((0,))
 
-    match = (
-        "NaNs detected in the k-space filter result. This are probably caused "
-        "by an unsuitable `mesh_spacing`, resulting in a problematic grid of "
-        r"shape: \[1, 16, 16, 32\]. Try adjsuting the grid by using a "
-        "different `mesh_spacing` value."
-    )
-    with pytest.raises(ValueError, match=match):
-        calculator.forward(
-            charges=charges,
-            positions=positions,
-            cell=cell,
-            neighbor_indices=neighbor_indices,
-            neighbor_distances=neighbor_distances,
+    inputs = (charges, cell, positions, neighbor_indices, neighbor_distances)
+    potential = p3m.forward(*inputs)
+    reference = ewald.forward(*inputs)
+
+    assert torch.isfinite(potential).all()
+    error = (potential - reference).abs().max() / reference.abs().max()
+    assert error < 1e-5
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize(
+    ("CalculatorClass", "params"),
+    [
+        (
+            EwaldCalculator,
+            {
+                "potential": InversePowerLawPotential(exponent=1, smearing=SMEARING),
+                "lr_wavelength": LR_WAVELENGTH,
+            },
+        ),
+        (
+            EwaldCalculator,
+            {
+                "potential": InversePowerLawPotential(exponent=2, smearing=SMEARING),
+                "lr_wavelength": LR_WAVELENGTH,
+            },
+        ),
+        (
+            PMECalculator,
+            {
+                "potential": InversePowerLawPotential(exponent=1, smearing=SMEARING),
+                "mesh_spacing": MESH_SPACING,
+            },
+        ),
+        (
+            PMECalculator,
+            {
+                "potential": InversePowerLawPotential(exponent=2, smearing=SMEARING),
+                "mesh_spacing": MESH_SPACING,
+            },
+        ),
+        (
+            P3MCalculator,
+            {
+                "potential": InversePowerLawPotential(exponent=1, smearing=SMEARING),
+                "mesh_spacing": MESH_SPACING,
+            },
+        ),
+        (
+            P3MCalculator,
+            {
+                "potential": InversePowerLawPotential(exponent=2, smearing=SMEARING),
+                "mesh_spacing": MESH_SPACING,
+            },
+        ),
+    ],
+)
+class TestInversePowerLawWorkflow:
+    """TorchScript workflow for calculators using an `InversePowerLawPotential`."""
+
+    def system(self, device=None, dtype=None):
+        positions = torch.tensor(
+            [[0.1, 0.2, 0.3], [0.6, 0.4, 0.8]], dtype=dtype, device=device
         )
+        charges = torch.tensor([[1.0], [-1.0]], dtype=dtype, device=device)
+        cell = torch.eye(3, dtype=dtype, device=device)
+        neighbor_indices = torch.tensor([[0, 1]], device=device)
+        neighbor_distances = torch.linalg.norm(positions[1] - positions[0]).reshape(1)
+
+        return charges, cell, positions, neighbor_indices, neighbor_distances
+
+    def check_operation(self, calculator, reference, device, dtype):
+        """Compare against the eager `reference`, with 3D and 2D periodicity."""
+        system = self.system(device=device, dtype=dtype)
+        for periodic in [None, torch.tensor([True, True, False], device=device)]:
+            torch.testing.assert_close(
+                calculator.forward(*system, periodic=periodic),
+                reference.forward(*system, periodic=periodic),
+            )
+
+    def test_operation_as_torch_script(self, CalculatorClass, params, device, dtype):
+        """Run `check_operation` as a compiled torch script module."""
+        calculator = CalculatorClass(**params)
+        calculator.to(device=device, dtype=dtype)
+        scripted = torch.jit.script(calculator)
+        self.check_operation(scripted, calculator, device=device, dtype=dtype)
+
+    def test_save_load(self, CalculatorClass, params, device, dtype):
+        """Run `check_operation` on a saved and loaded torch script module."""
+        calculator = CalculatorClass(**params)
+        calculator.to(device=device, dtype=dtype)
+        scripted = torch.jit.script(calculator)
+        with io.BytesIO() as buffer:
+            torch.jit.save(scripted, buffer)
+            buffer.seek(0)
+            loaded = torch.jit.load(buffer)
+        self.check_operation(loaded, calculator, device=device, dtype=dtype)

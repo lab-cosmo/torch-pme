@@ -42,7 +42,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import vesin
-import vesin.torch
+import vesin_torch
 
 import torchpme
 from torchpme.tuning import tune_pme
@@ -94,7 +94,7 @@ cell = torch.from_numpy(atoms.cell.array)
 
 sum_squared_charges = float(torch.sum(charges**2))
 cutoff = 4.4
-nl = vesin.torch.NeighborList(cutoff=cutoff, full_list=False)
+nl = vesin_torch.NeighborList(cutoff=cutoff, full_list=False)
 neighbor_indices, neighbor_distances = nl.compute(
     points=positions.to(dtype=torch.float64, device="cpu"),
     box=cell.to(dtype=dtype, device="cpu"),
@@ -239,7 +239,7 @@ positions_new.requires_grad = True
 #
 # and create new distances in a similar manner as above.
 
-nl = vesin.torch.NeighborList(cutoff=cutoff, full_list=False)
+nl = vesin_torch.NeighborList(cutoff=cutoff, full_list=False)
 neighbor_indices_new, d = nl.compute(
     points=positions_new, box=cell, periodic=True, quantities="Pd"
 )
