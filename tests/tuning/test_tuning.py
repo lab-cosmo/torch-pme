@@ -11,7 +11,8 @@ from torchpme import (
     PMECalculator,
 )
 from torchpme.tuning import tune_ewald, tune_p3m, tune_pme
-from torchpme.tuning.tuner import TunerBase, TuningTimings
+from torchpme.tuning.ewald import EwaldErrorBounds
+from torchpme.tuning.tuner import GridSearchTuner, TunerBase, TuningTimings
 
 sys.path.append(str(Path(__file__).parents[1]))
 from helpers import DEVICES, DTYPES, define_crystal, neighbor_list
@@ -159,6 +160,30 @@ def test_tune_returns_measured_timing(tune):
         accuracy=1e-1,
     )
     assert 0.0 < timing < float("inf")
+
+
+def test_grid_search_tuner_timing_settings():
+    """The grid search averages each timing over the default number of runs."""
+    pos, charges, cell, _, _ = define_crystal()
+    neighbor_indices, neighbor_distances = neighbor_list(
+        positions=pos, box=cell, cutoff=DEFAULT_CUTOFF
+    )
+    tuner = GridSearchTuner(
+        charges=charges,
+        cell=cell,
+        positions=pos,
+        cutoff=DEFAULT_CUTOFF,
+        calculator=EwaldCalculator,
+        error_bounds=EwaldErrorBounds(charges=charges, cell=cell, positions=pos),
+        params=[{"lr_wavelength": 1.0}],
+        neighbor_indices=neighbor_indices,
+        neighbor_distances=neighbor_distances,
+    )
+    default = TuningTimings(charges, cell, pos, neighbor_indices, neighbor_distances)
+
+    assert tuner.time_func.n_repeat == default.n_repeat == 4
+    assert tuner.time_func.n_warmup == default.n_warmup
+    assert tuner.time_func.run_backward is True
 
 
 @pytest.mark.parametrize("device", DEVICES)
