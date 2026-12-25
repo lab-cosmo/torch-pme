@@ -24,6 +24,12 @@ changelog <https://keepachangelog.com/en/1.1.0/>`_ format. This project follows
 `Unreleased <https://github.com/lab-cosmo/torch-pme/>`_
 -------------------------------------------------------
 
+Fixed
+#####
+
+* ``GridSearchTuner`` averages each timing over the default 4 runs again; it
+  passed ``True`` as ``n_repeat``, so every candidate was timed only once
+
 `Version 0.6.0 <https://github.com/lab-cosmo/torch-pme/releases/tag/v0.6.0>`_ - 2026-12-03
 ------------------------------------------------------------------------------------------
 

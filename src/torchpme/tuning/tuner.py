@@ -250,7 +250,7 @@ class GridSearchTuner(TunerBase):
             positions,
             neighbor_indices,
             neighbor_distances,
-            True,
+            run_backward=True,
         )
 
     def tune(self, accuracy: float = 1e-3) -> tuple[list[float], list[float]]:
