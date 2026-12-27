@@ -378,3 +378,150 @@ class TestInversePowerLawWorkflow:
             buffer.seek(0)
             loaded = torch.jit.load(buffer)
         self.check_operation(loaded, calculator, device=device, dtype=dtype)
+
+
+@pytest.mark.parametrize("CalculatorClass", [PMECalculator, P3MCalculator])
+def test_mesh_calculators_no_state_mutation(CalculatorClass):
+    """PME/P3M forward passes must not mutate interpolator or filter state (#220)."""
+    calculator = CalculatorClass(
+        potential=CoulombPotential(smearing=SMEARING),
+        mesh_spacing=MESH_SPACING,
+    ).double()
+
+    cell_before = calculator.mesh_interpolator.cell.clone()
+    ns_before = calculator.mesh_interpolator.ns_mesh.clone()
+    weights_before = calculator.mesh_interpolator.interpolation_weights.clone()
+    kfilter_before = calculator.kspace_filter._kfilter.clone()
+
+    positions = torch.tensor([[0.1, 0.2, 0.3], [0.6, 0.4, 0.8]], dtype=torch.float64)
+    charges = torch.tensor([[1.0], [-1.0]], dtype=torch.float64)
+    cell = torch.eye(3, dtype=torch.float64) * 2.0
+    neighbor_indices = torch.tensor([[0, 1]], dtype=torch.int64)
+    neighbor_distances = torch.linalg.norm(positions[1] - positions[0]).reshape(1)
+
+    _ = calculator.forward(
+        charges, cell, positions, neighbor_indices, neighbor_distances
+    )
+
+    assert torch.equal(calculator.mesh_interpolator.cell, cell_before)
+    assert torch.equal(calculator.mesh_interpolator.ns_mesh, ns_before)
+    assert torch.equal(
+        calculator.mesh_interpolator.interpolation_weights, weights_before
+    )
+    assert torch.equal(calculator.kspace_filter._kfilter, kfilter_before)
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Torchinductor does not support code generation for complex operators"
+)
+@pytest.mark.parametrize(
+    ("CalculatorClass", "params"),
+    [
+        (
+            EwaldCalculator,
+            {
+                "potential": CoulombPotential(smearing=SMEARING),
+                "lr_wavelength": LR_WAVELENGTH,
+            },
+        ),
+        (
+            PMECalculator,
+            {
+                "potential": CoulombPotential(smearing=SMEARING),
+                "mesh_spacing": MESH_SPACING,
+            },
+        ),
+        (
+            P3MCalculator,
+            {
+                "potential": CoulombPotential(smearing=SMEARING),
+                "mesh_spacing": MESH_SPACING,
+            },
+        ),
+    ],
+)
+def test_torch_compile_no_kspace_graph_breaks(CalculatorClass, params):
+    """K-space calculators should trace without internal graph breaks (#220)."""
+    calculator = CalculatorClass(**params).double()
+    positions = torch.tensor(
+        [[0.1, 0.2, 0.3], [0.6, 0.4, 0.8], [0.3, 0.7, 0.2]], dtype=torch.float64
+    )
+    charges = torch.tensor([[1.0], [-0.5], [-0.5]], dtype=torch.float64)
+    cell = torch.eye(3, dtype=torch.float64) * 2.0
+    neighbor_indices = torch.tensor([[0, 1]], dtype=torch.int64)
+    neighbor_distances = torch.linalg.norm(positions[1] - positions[0]).reshape(1)
+    inputs = (charges, cell, positions, neighbor_indices, neighbor_distances)
+
+    if CalculatorClass in (PMECalculator, P3MCalculator):
+        torch._dynamo.reset()
+        with torch._dynamo.config.patch(capture_scalar_outputs=False):
+            explained = torch._dynamo.explain(calculator)(*inputs)
+        assert explained.graph_break_count <= 3
+
+    torch._dynamo.reset()
+    with torch._dynamo.config.patch(capture_scalar_outputs=True):
+        explained_full = torch._dynamo.explain(calculator)(*inputs)
+        assert explained_full.graph_count == 1
+        assert explained_full.graph_break_count == 0
+
+        compiled = torch.compile(calculator, fullgraph=True)
+        torch.testing.assert_close(compiled(*inputs), calculator(*inputs))
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Torchinductor does not support code generation for complex operators",
+    "ignore:`torch._prims_common.check` is deprecated:FutureWarning",
+    "ignore:The .grad attribute of a Tensor that is not a leaf Tensor is being accessed:UserWarning",
+)
+@pytest.mark.parametrize(
+    ("CalculatorClass", "interpolation_nodes"),
+    [
+        (PMECalculator, 4),
+        (P3MCalculator, 1),
+    ],
+)
+def test_torch_compile_autograd_and_odd_atoms(CalculatorClass, interpolation_nodes):
+    """Compiled PME/P3M match eager forward & gradients on odd N, multi-channel, 2D PBC."""
+    calculator = CalculatorClass(
+        potential=CoulombPotential(smearing=SMEARING),
+        mesh_spacing=0.5,
+        interpolation_nodes=interpolation_nodes,
+    ).double()
+
+    cell = torch.tensor(
+        [[2.1, 0.2, 0.0], [0.1, 2.3, 0.15], [0.0, 0.1, 2.5]], dtype=torch.float64
+    )
+    positions = torch.tensor(
+        [[0.2, 0.4, 0.6], [1.1, 0.8, 1.3], [1.7, 1.9, 0.5]], dtype=torch.float64
+    )
+    charges = torch.tensor(
+        [[1.0, -0.3], [-0.5, 0.8], [-0.5, -0.5]], dtype=torch.float64
+    )
+    neighbor_indices = torch.tensor([[0, 1], [1, 2]], dtype=torch.int64)
+    neighbor_distances = torch.linalg.norm(
+        positions[neighbor_indices[:, 1]] - positions[neighbor_indices[:, 0]], dim=1
+    )
+    periodic = torch.tensor([True, True, False])
+
+    q_ref, c_ref, p_ref, d_ref = (
+        t.clone().detach().requires_grad_(True)
+        for t in (charges, cell, positions, neighbor_distances)
+    )
+    out_ref = calculator(
+        q_ref, c_ref, p_ref, neighbor_indices, d_ref, periodic=periodic
+    )
+    grads_ref = torch.autograd.grad(out_ref.sum(), (q_ref, c_ref, p_ref, d_ref))
+
+    torch._dynamo.reset()
+    compiled = torch.compile(calculator)
+    q_cmp, c_cmp, p_cmp, d_cmp = (
+        t.clone().detach().requires_grad_(True)
+        for t in (charges, cell, positions, neighbor_distances)
+    )
+    out_cmp = compiled(q_cmp, c_cmp, p_cmp, neighbor_indices, d_cmp, periodic=periodic)
+    grads_cmp = torch.autograd.grad(out_cmp.sum(), (q_cmp, c_cmp, p_cmp, d_cmp))
+
+    torch.testing.assert_close(out_cmp, out_ref)
+    for g_cmp, g_ref in zip(grads_cmp, grads_ref, strict=True):
+        assert not torch.isnan(g_cmp).any()
+        torch.testing.assert_close(g_cmp, g_ref)

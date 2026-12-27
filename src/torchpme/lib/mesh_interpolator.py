@@ -1,14 +1,6 @@
 import torch
 
 
-# Runs eagerly: Inductor's CPU backend spuriously raises ZeroDivisionError on
-# vectorized `%` with an odd-length divisor (here always 3), see
-# https://github.com/pytorch/pytorch/issues/143649
-@torch.compiler.disable
-def _mesh_index_remainder(indices: torch.Tensor, ns_mesh: torch.Tensor) -> torch.Tensor:
-    return indices % ns_mesh
-
-
 class MeshInterpolator(torch.nn.Module):
     """
     Class for handling all steps related to interpolations in the context of a mesh
@@ -109,7 +101,6 @@ class MeshInterpolator(torch.nn.Module):
                     f"cell of shape {list(cell.shape)} should be of shape (3, 3)"
                 )
             self.cell = cell
-            self.inverse_cell = cell.clone()
             self._dtype = cell.dtype
             self._device = cell.device
 
@@ -178,7 +169,7 @@ class MeshInterpolator(torch.nn.Module):
         # Compute weights based on the given interpolation_nodes
         if self.interpolation_nodes == 1:
             return torch.ones(
-                (1, x.shape[0], x.shape[1]), dtype=self._dtype, device=self._device
+                (1, x.shape[0], x.shape[1]), dtype=x.dtype, device=x.device
             )
         if self.interpolation_nodes == 2:
             return torch.stack([0.5 * (1 - 2 * x), 0.5 * (1 + 2 * x)])
@@ -308,22 +299,20 @@ class MeshInterpolator(torch.nn.Module):
             )
         raise ValueError("Only `interpolation_nodes` from 3 to 7 are allowed")
 
-    def compute_weights(self, positions: torch.Tensor):
-        """
-        Compute the interpolation weights of each atom for a given cell (specified
-        during initialization of this class). The weights are not returned, but are used
-        when calling the forward (:func:`points_to_mesh`) and backward
-        (:func:`mesh_to_points`) interpolation functions.
-
-        :param positions: torch.tensor of shape ``(N, 3)`` containing the Cartesian
-            coordinates of the ``N`` particles within the supercell.
-        """
-        if positions.device != self._device:
-            raise ValueError(
-                f"`positions` device {positions.device} is not the same as instance "
-                f"device {self._device}"
-            )
-
+    def _compute_weights_components(
+        self,
+        positions: torch.Tensor,
+        inverse_cell: torch.Tensor,
+        ns_mesh: torch.Tensor,
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]:
         n_positions = len(positions)
         if positions.shape != (n_positions, 3):
             raise ValueError(
@@ -331,7 +320,7 @@ class MeshInterpolator(torch.nn.Module):
             )
 
         # Compute positions relative to the mesh basis vectors
-        positions_rel = self.ns_mesh * torch.matmul(positions, self.inverse_cell)
+        positions_rel = ns_mesh * torch.matmul(positions, inverse_cell)
 
         # Calculate positions and distances based on interpolation nodes
         even = self.interpolation_nodes % 2 == 0
@@ -349,40 +338,123 @@ class MeshInterpolator(torch.nn.Module):
             offsets = positions_rel - positions_rel_idx
 
         # Compute weights based on distances and number of nodes
-        self.interpolation_weights = self._compute_1d_weights(offsets)
+        interpolation_weights = self._compute_1d_weights(offsets)
 
-        # Calculate indices of mesh points on which the particle weights are
-        # interpolated. For each particle, its weight is "smeared" onto
-        # `interpolation_nodes**3` mesh points, which can be achived using meshgrid
-        # below.
-        indices_to_interpolate = torch.stack(
-            [
-                _mesh_index_remainder(positions_rel_idx + i, self.ns_mesh)
-                for i in range(
-                    1 - (self.interpolation_nodes + 1) // 2,
-                    1 + self.interpolation_nodes // 2,
-                )
-            ],
-            dim=0,
-        )
+        # Calculate per-axis indices of mesh points on which the particle weights are
+        # interpolated. Taking the remainder per axis against scalar divisors avoids
+        # Inductor's CPU ZeroDivisionError on length-3 vector `%` (pytorch/pytorch#143649)
+        # without requiring a graph break.
+        node_offsets = torch.arange(
+            1 - (self.interpolation_nodes + 1) // 2,
+            1 + self.interpolation_nodes // 2,
+            device=positions.device,
+        ).unsqueeze(1)
+        idx_x = (positions_rel_idx[:, 0].unsqueeze(0) + node_offsets) % ns_mesh[0]
+        idx_y = (positions_rel_idx[:, 1].unsqueeze(0) + node_offsets) % ns_mesh[1]
+        idx_z = (positions_rel_idx[:, 2].unsqueeze(0) + node_offsets) % ns_mesh[2]
 
         # Generate shifts for x, y, z axes and flatten for indexing
+        axis_range = torch.arange(self.interpolation_nodes, device=positions.device)
         x_shifts, y_shifts, z_shifts = torch.meshgrid(
-            torch.arange(self.interpolation_nodes, device=self._device),
-            torch.arange(self.interpolation_nodes, device=self._device),
-            torch.arange(self.interpolation_nodes, device=self._device),
-            indexing="ij",
+            axis_range, axis_range, axis_range, indexing="ij"
         )
-        self.x_shifts = x_shifts.flatten()
-        self.y_shifts = y_shifts.flatten()
-        self.z_shifts = z_shifts.flatten()
+        x_shifts = x_shifts.flatten()
+        y_shifts = y_shifts.flatten()
+        z_shifts = z_shifts.flatten()
 
         # Generate a flattened representation of all the indices
         # of the mesh points on which we wish to interpolate the
         # density.
-        self.x_indices = indices_to_interpolate[self.x_shifts, :, 0]
-        self.y_indices = indices_to_interpolate[self.y_shifts, :, 1]
-        self.z_indices = indices_to_interpolate[self.z_shifts, :, 2]
+        x_indices = idx_x[x_shifts]
+        y_indices = idx_y[y_shifts]
+        z_indices = idx_z[z_shifts]
+
+        return (
+            interpolation_weights,
+            x_shifts,
+            y_shifts,
+            z_shifts,
+            x_indices,
+            y_indices,
+            z_indices,
+        )
+
+    def _compute_weights_3d(
+        self,
+        positions: torch.Tensor,
+        inverse_cell: torch.Tensor,
+        ns_mesh: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        (
+            interpolation_weights,
+            x_shifts,
+            y_shifts,
+            z_shifts,
+            x_indices,
+            y_indices,
+            z_indices,
+        ) = self._compute_weights_components(positions, inverse_cell, ns_mesh)
+        weights_3d = (
+            interpolation_weights[x_shifts, :, 0]
+            * interpolation_weights[y_shifts, :, 1]
+            * interpolation_weights[z_shifts, :, 2]
+        )
+        return weights_3d, x_indices, y_indices, z_indices
+
+    def compute_weights(self, positions: torch.Tensor):
+        """
+        Compute the interpolation weights of each atom for a given cell (specified
+        during initialization of this class). The weights are not returned, but are used
+        when calling the forward (:func:`points_to_mesh`) and backward
+        (:func:`mesh_to_points`) interpolation functions.
+
+        :param positions: torch.tensor of shape ``(N, 3)`` containing the Cartesian
+            coordinates of the ``N`` particles within the supercell.
+        """
+        if positions.device != self._device:
+            raise ValueError(
+                f"`positions` device {positions.device} is not the same as instance "
+                f"device {self._device}"
+            )
+
+        (
+            self.interpolation_weights,
+            self.x_shifts,
+            self.y_shifts,
+            self.z_shifts,
+            self.x_indices,
+            self.y_indices,
+            self.z_indices,
+        ) = self._compute_weights_components(positions, self.inverse_cell, self.ns_mesh)
+
+    def _points_to_mesh(
+        self,
+        particle_weights: torch.Tensor,
+        nx: int,
+        ny: int,
+        nz: int,
+        weights_3d: torch.Tensor,
+        x_indices: torch.Tensor,
+        y_indices: torch.Tensor,
+        z_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        if particle_weights.dim() != 2:
+            raise ValueError(
+                f"`particle_weights` of dimension {particle_weights.dim()} has to be "
+                "of dimension 2"
+            )
+
+        n_channels = particle_weights.shape[1]
+        weighted = (weights_3d.unsqueeze(-1) * particle_weights.unsqueeze(0)).reshape(
+            -1, n_channels
+        )
+        flat_indices = ((x_indices * ny + y_indices) * nz + z_indices).reshape(-1)
+        rho_flat = torch.zeros(
+            (nx * ny * nz, n_channels),
+            dtype=weighted.dtype,
+            device=particle_weights.device,
+        ).index_add(0, flat_indices, weighted)
+        return rho_flat.T.reshape(n_channels, nx, ny, nz)
 
     def points_to_mesh(self, particle_weights: torch.Tensor) -> torch.Tensor:
         """
@@ -411,27 +483,51 @@ class MeshInterpolator(torch.nn.Module):
                 "of dimension 2"
             )
 
-        # Update mesh values by combining particle weights and interpolation weights
-        n_channels = particle_weights.shape[1]
-        nx = int(self.ns_mesh[0])
-        ny = int(self.ns_mesh[1])
-        nz = int(self.ns_mesh[2])
-        rho_mesh = torch.zeros(
-            (n_channels, nx, ny, nz), dtype=self._dtype, device=self._device
+        ns_cpu = self.ns_mesh.cpu()
+        if not torch.jit.is_scripting():
+            ns_list = ns_cpu.tolist()
+            nx = int(ns_list[0])
+            ny = int(ns_list[1])
+            nz = int(ns_list[2])
+            if torch.compiler.is_compiling():
+                torch._check(nx > 0)
+                torch._check(ny > 0)
+                torch._check(nz > 0)
+        else:
+            nx = int(ns_cpu[0])
+            ny = int(ns_cpu[1])
+            nz = int(ns_cpu[2])
+
+        weights_3d = (
+            self.interpolation_weights[self.x_shifts, :, 0]
+            * self.interpolation_weights[self.y_shifts, :, 1]
+            * self.interpolation_weights[self.z_shifts, :, 2]
         )
-        for a in range(n_channels):
-            rho_mesh[a].index_put_(
-                (self.x_indices, self.y_indices, self.z_indices),
-                (
-                    particle_weights[:, a]
-                    * self.interpolation_weights[self.x_shifts, :, 0]
-                    * self.interpolation_weights[self.y_shifts, :, 1]
-                    * self.interpolation_weights[self.z_shifts, :, 2]
-                ),
-                accumulate=True,
+        return self._points_to_mesh(
+            particle_weights=particle_weights,
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            weights_3d=weights_3d,
+            x_indices=self.x_indices,
+            y_indices=self.y_indices,
+            z_indices=self.z_indices,
+        )
+
+    def _mesh_to_points(
+        self,
+        mesh_vals: torch.Tensor,
+        weights_3d: torch.Tensor,
+        x_indices: torch.Tensor,
+        y_indices: torch.Tensor,
+        z_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        if mesh_vals.dim() != 4:
+            raise ValueError(
+                f"`mesh_vals` of dimension {mesh_vals.dim()} has to be of dimension 4"
             )
 
-        return rho_mesh
+        return (mesh_vals[:, x_indices, y_indices, z_indices] * weights_3d).sum(dim=1).T
 
     def mesh_to_points(self, mesh_vals: torch.Tensor) -> torch.Tensor:
         """
@@ -453,13 +549,15 @@ class MeshInterpolator(torch.nn.Module):
                 f"`mesh_vals` of dimension {mesh_vals.dim()} has to be of dimension 4"
             )
 
-        return (
-            (
-                mesh_vals[:, self.x_indices, self.y_indices, self.z_indices]
-                * self.interpolation_weights[self.x_shifts, :, 0]
-                * self.interpolation_weights[self.y_shifts, :, 1]
-                * self.interpolation_weights[self.z_shifts, :, 2]
-            )
-            .sum(dim=1)
-            .T
+        weights_3d = (
+            self.interpolation_weights[self.x_shifts, :, 0]
+            * self.interpolation_weights[self.y_shifts, :, 1]
+            * self.interpolation_weights[self.z_shifts, :, 2]
+        )
+        return self._mesh_to_points(
+            mesh_vals=mesh_vals,
+            weights_3d=weights_3d,
+            x_indices=self.x_indices,
+            y_indices=self.y_indices,
+            z_indices=self.z_indices,
         )

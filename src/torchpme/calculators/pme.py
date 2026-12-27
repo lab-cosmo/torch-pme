@@ -104,19 +104,66 @@ class PMECalculator(Calculator):
                 "Batching not implemented for mesh-based calculators"
             )
         ns = get_ns_mesh(cell, self.mesh_spacing)
+        ns_cpu = ns.cpu()
+        if not torch.jit.is_scripting():
+            ns_list = ns_cpu.tolist()
+            nx = int(ns_list[0])
+            ny = int(ns_list[1])
+            nz = int(ns_list[2])
+            if torch.compiler.is_compiling():
+                torch._check(nx > 0)
+                torch._check(ny > 0)
+                torch._check(nz > 0)
+        else:
+            nx = int(ns_cpu[0])
+            ny = int(ns_cpu[1])
+            nz = int(ns_cpu[2])
 
-        self.mesh_interpolator.update(cell, ns)
+        if cell.is_cuda:
+            # use function that does not synchronize with the CPU
+            inverse_cell = torch.linalg.inv_ex(cell)[0]
+        else:
+            inverse_cell = torch.linalg.inv(cell)
 
-        self.kspace_filter.update(cell, ns)
+        kfilter = self.kspace_filter._compute_kfilter(
+            cell=cell,
+            ns_mesh=ns,
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            inverse_cell=inverse_cell,
+        )
 
-        self.mesh_interpolator.compute_weights(positions)
-        rho_mesh = self.mesh_interpolator.points_to_mesh(particle_weights=charges)
+        weights_3d, x_indices, y_indices, z_indices = (
+            self.mesh_interpolator._compute_weights_3d(
+                positions=positions,
+                inverse_cell=inverse_cell,
+                ns_mesh=ns,
+            )
+        )
+        rho_mesh = self.mesh_interpolator._points_to_mesh(
+            particle_weights=charges,
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            weights_3d=weights_3d,
+            x_indices=x_indices,
+            y_indices=y_indices,
+            z_indices=z_indices,
+        )
 
-        potential_mesh = self.kspace_filter.forward(rho_mesh)
+        potential_mesh = self.kspace_filter._apply_kfilter(rho_mesh, kfilter)
 
         ivolume = torch.abs(cell.det()).pow(-1)
         interpolated_potential = (
-            self.mesh_interpolator.mesh_to_points(potential_mesh) * ivolume
+            self.mesh_interpolator._mesh_to_points(
+                potential_mesh,
+                weights_3d=weights_3d,
+                x_indices=x_indices,
+                y_indices=y_indices,
+                z_indices=z_indices,
+            )
+            * ivolume
         )
 
         # Using the Coulomb potential as an example, this is the potential generated
@@ -124,7 +171,9 @@ class PMECalculator(Calculator):
         # the potential into a SR and LR part. This contribution always should be
         # subtracted since it depends on the smearing parameter, which is purely a
         # convergence parameter.
-        interpolated_potential -= charges * self.potential.self_contribution()
+        interpolated_potential = (
+            interpolated_potential - charges * self.potential.self_contribution()
+        )
 
         # If the cell has a net charge (i.e. if sum(charges) != 0), the method
         # implicitly assumes that a homogeneous background charge of the opposite
@@ -133,9 +182,11 @@ class PMECalculator(Calculator):
         # compensate for the division by 2 later on
         charge_tot = torch.sum(charges, dim=0)
         prefac = self.potential.background_correction()
-        interpolated_potential -= 2 * prefac * charge_tot * ivolume
+        interpolated_potential = (
+            interpolated_potential - 2 * prefac * charge_tot * ivolume
+        )
 
-        interpolated_potential += self.potential.pbc_correction(
+        interpolated_potential = interpolated_potential + self.potential.pbc_correction(
             periodic, positions, cell, charges
         )
 
