@@ -44,6 +44,51 @@ def get_ns_ewald(cell: torch.Tensor, lr_wavelength: float) -> torch.Tensor:
     return 2 * torch.ceil(basis_norms / lr_wavelength).long() + 1
 
 
+def _fft_integer_freqs(
+    n: int, device: torch.device, dtype: torch.dtype
+) -> torch.Tensor:
+    idx = torch.arange(n, device=device, dtype=dtype)
+    return torch.where(idx < (n + 1) // 2, idx, idx - n)
+
+
+def _generate_kvectors_from_ints(
+    cell: torch.Tensor,
+    nx: int,
+    ny: int,
+    nz: int,
+    for_ewald: bool,
+    inverse_cell: torch.Tensor | None = None,
+) -> torch.Tensor:
+    if inverse_cell is None:
+        if cell.is_cuda:
+            # use function that does not synchronize with the CPU
+            inverse_cell = torch.linalg.inv_ex(cell)[0]
+        else:
+            inverse_cell = torch.linalg.inv(cell)
+
+    reciprocal_cell = 2 * torch.pi * inverse_cell.T
+    bx = reciprocal_cell[0]
+    by = reciprocal_cell[1]
+    bz = reciprocal_cell[2]
+
+    # Generate reciprocal space integer frequency indices matching
+    # n * torch.fft.fftfreq(n) (and n * torch.fft.rfftfreq(n) for the z axis of mesh
+    # calculators) without calling torch.fft.{r}fftfreq on data-dependent sizes.
+    kxs = bx * _fft_integer_freqs(nx, cell.device, cell.dtype).unsqueeze(-1)
+    kys = by * _fft_integer_freqs(ny, cell.device, cell.dtype).unsqueeze(-1)
+
+    if for_ewald:
+        kzs = bz * _fft_integer_freqs(nz, cell.device, cell.dtype).unsqueeze(-1)
+    else:
+        kzs = bz * torch.arange(
+            nz // 2 + 1, device=cell.device, dtype=cell.dtype
+        ).unsqueeze(-1)
+
+    # then take the cartesian product (all possible combinations, same as meshgrid)
+    # via broadcasting (to avoid instantiating intermediates), and sum up
+    return kxs[:, None, None] + kys[None, :, None] + kzs[None, None, :]
+
+
 def _generate_kvectors(
     cell: torch.Tensor, ns: torch.Tensor, for_ewald: bool
 ) -> torch.Tensor:
@@ -61,40 +106,24 @@ def _generate_kvectors(
             f"{cell.device}."
         )
 
-    if cell.is_cuda:
-        # use function that does not synchronize with the CPU
-        inverse_cell = torch.linalg.inv_ex(cell)[0]
+    ns_cpu = ns.cpu()
+    if not torch.jit.is_scripting():
+        ns_list = ns_cpu.tolist()
+        nx = int(ns_list[0])
+        ny = int(ns_list[1])
+        nz = int(ns_list[2])
+        if torch.compiler.is_compiling():
+            torch._check(nx > 0)
+            torch._check(ny > 0)
+            torch._check(nz > 0)
     else:
-        inverse_cell = torch.linalg.inv(cell)
+        nx = int(ns_cpu[0])
+        ny = int(ns_cpu[1])
+        nz = int(ns_cpu[2])
 
-    reciprocal_cell = 2 * torch.pi * inverse_cell.T
-    bx = reciprocal_cell[0]
-    by = reciprocal_cell[1]
-    bz = reciprocal_cell[2]
-
-    # Generate all reciprocal space vectors from real FFT!
-    # The frequencies from the fftfreq function  are of the form [0, 1/n, 2/n, ...]
-    # These are then converted to [0, 1, 2, ...] by multiplying with n.
-    # get the frequencies, multiply with n, then w/ the reciprocal space vectors
-    kxs = (bx * ns[0]) * torch.fft.fftfreq(
-        ns[0], device=cell.device, dtype=cell.dtype
-    ).unsqueeze(-1)
-    kys = (by * ns[1]) * torch.fft.fftfreq(
-        ns[1], device=cell.device, dtype=cell.dtype
-    ).unsqueeze(-1)
-
-    if for_ewald:
-        kzs = (bz * ns[2]) * torch.fft.fftfreq(
-            ns[2], device=cell.device, dtype=cell.dtype
-        ).unsqueeze(-1)
-    else:
-        kzs = (bz * ns[2]) * torch.fft.rfftfreq(
-            ns[2], device=cell.device, dtype=cell.dtype
-        ).unsqueeze(-1)
-
-    # then take the cartesian product (all possible combinations, same as meshgrid)
-    # via broadcasting (to avoid instantiating intermediates), and sum up
-    return kxs[:, None, None] + kys[None, :, None] + kzs[None, None, :]
+    return _generate_kvectors_from_ints(
+        cell=cell, nx=nx, ny=ny, nz=nz, for_ewald=for_ewald
+    )
 
 
 def generate_kvectors_for_mesh(cell: torch.Tensor, ns: torch.Tensor) -> torch.Tensor:

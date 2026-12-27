@@ -24,6 +24,14 @@ changelog <https://keepachangelog.com/en/1.1.0/>`_ format. This project follows
 `Unreleased <https://github.com/lab-cosmo/torch-pme/>`_
 -------------------------------------------------------
 
+Fixed
+#####
+
+* Eliminated module state mutations and internal ``torch.compile`` graph breaks
+  in ``PMECalculator`` / ``P3MCalculator`` forward passes (and k-vector
+  generation) by computing mesh interpolation weights and k-space filters
+  statelessly
+
 `Version 0.6.0 <https://github.com/lab-cosmo/torch-pme/releases/tag/v0.6.0>`_ - 2026-12-03
 ------------------------------------------------------------------------------------------
 

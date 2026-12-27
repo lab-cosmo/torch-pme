@@ -1,7 +1,7 @@
 import torch
 
 # from ..potentials import Potential
-from .kvectors import generate_kvectors_for_mesh
+from .kvectors import _generate_kvectors_from_ints, generate_kvectors_for_mesh
 
 
 class KSpaceKernel(torch.nn.Module):
@@ -119,6 +119,72 @@ class KSpaceFilter(torch.nn.Module):
         # update in the underlaying potential
         self._kfilter = self.kernel.kernel_from_k_sq(self._k_sq)
 
+    def _compute_kfilter(
+        self,
+        cell: torch.Tensor,
+        ns_mesh: torch.Tensor,
+        nx: int,
+        ny: int,
+        nz: int,
+        inverse_cell: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        kvectors = _generate_kvectors_from_ints(
+            cell=cell,
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            for_ewald=False,
+            inverse_cell=inverse_cell,
+        )
+        k_sq = torch.linalg.norm(kvectors, dim=3) ** 2
+        return self.kernel.kernel_from_k_sq(k_sq)
+
+    def _apply_kfilter(
+        self, mesh_values: torch.Tensor, kfilter: torch.Tensor
+    ) -> torch.Tensor:
+        if mesh_values.dim() != 4:
+            raise ValueError(
+                "`mesh_values` needs to be a 4 dimensional tensor, got "
+                f"{mesh_values.dim()}"
+            )
+
+        if mesh_values.device != kfilter.device:
+            raise ValueError(
+                "`mesh_values` and the k-space filter are on different devices, got "
+                f"{mesh_values.device} and {kfilter.device}"
+            )
+
+        # Applying the Fourier filter involves the following substeps:
+        # 1. Fourier transform the input mesh
+        # 2. multiply by kernel in k-space
+        # 3. transform back
+        # For the Fourier transforms, we use the normalization conditions
+        # that do not introduce any extra factors of 1/n_mesh.
+        # This is why the forward transform (fft) is called with the
+        # normalization option 'backward' (the convention in which 1/n_mesh
+        # is in the backward transformation) and vice versa for the
+        # inverse transform (irfft).
+
+        dims = (1, 2, 3)  # dimensions along which to Fourier transform
+        mesh_hat = torch.fft.rfftn(mesh_values, norm=self._fft_norm, dim=dims)
+
+        if mesh_hat.shape[-3:] != kfilter.shape[-3:]:
+            raise ValueError(
+                "The real-space mesh is inconsistent with the k-space grid."
+            )
+
+        filter_hat = mesh_hat * kfilter
+
+        return torch.fft.irfftn(
+            filter_hat,
+            norm=self._ifft_norm,
+            dim=dims,
+            # NB: we must specify the size of the output
+            # as for certain mesh sizes the inverse FT is not
+            # well-defined
+            s=mesh_values.shape[-3:],
+        )
+
     def forward(self, mesh_values: torch.Tensor) -> torch.Tensor:
         """
         Applies the k-space filter by Fourier transforming the given
@@ -143,48 +209,7 @@ class KSpaceFilter(torch.nn.Module):
         :returns: torch.tensor of shape ``(n_channels, nx, ny, nz)``
             The real-space mesh containing the transformed function values.
         """
-        if mesh_values.dim() != 4:
-            raise ValueError(
-                "`mesh_values` needs to be a 4 dimensional tensor, got "
-                f"{mesh_values.dim()}"
-            )
-
-        if mesh_values.device != self._kfilter.device:
-            raise ValueError(
-                "`mesh_values` and the k-space filter are on different devices, got "
-                f"{mesh_values.device} and {self._kfilter.device}"
-            )
-
-        # Applying the Fourier filter involves the following substeps:
-        # 1. Fourier transform the input mesh
-        # 2. multiply by kernel in k-space
-        # 3. transform back
-        # For the Fourier transforms, we use the normalization conditions
-        # that do not introduce any extra factors of 1/n_mesh.
-        # This is why the forward transform (fft) is called with the
-        # normalization option 'backward' (the convention in which 1/n_mesh
-        # is in the backward transformation) and vice versa for the
-        # inverse transform (irfft).
-
-        dims = (1, 2, 3)  # dimensions along which to Fourier transform
-        mesh_hat = torch.fft.rfftn(mesh_values, norm=self._fft_norm, dim=dims)
-
-        if mesh_hat.shape[-3:] != self._kfilter.shape[-3:]:
-            raise ValueError(
-                "The real-space mesh is inconsistent with the k-space grid."
-            )
-
-        filter_hat = mesh_hat * self._kfilter
-
-        return torch.fft.irfftn(
-            filter_hat,
-            norm=self._ifft_norm,
-            dim=dims,
-            # NB: we must specify the size of the output
-            # as for certain mesh sizes the inverse FT is not
-            # well-defined
-            s=mesh_values.shape[-3:],
-        )
+        return self._apply_kfilter(mesh_values, self._kfilter)
 
     def _prep_kvectors(self, cell: torch.Tensor | None, ns_mesh: torch.Tensor | None):
         if cell is not None:
@@ -280,6 +305,28 @@ class P3MKSpaceFilter(KSpaceFilter):
             ),
         )
 
+    def _compute_kfilter(
+        self,
+        cell: torch.Tensor,
+        ns_mesh: torch.Tensor,
+        nx: int,
+        ny: int,
+        nz: int,
+        inverse_cell: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        kvectors = _generate_kvectors_from_ints(
+            cell=cell,
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            for_ewald=False,
+            inverse_cell=inverse_cell,
+        )
+        k_sq = torch.linalg.norm(kvectors, dim=3) ** 2
+        return self._compute_influence(
+            kvectors, cell=cell, ns_mesh=ns_mesh
+        ) * self.kernel.kernel_from_k_sq(k_sq)
+
     @torch.jit.export
     def update(
         self,
@@ -291,21 +338,31 @@ class P3MKSpaceFilter(KSpaceFilter):
 
         # always update the kfilter to ensure sync with potential
         self._kfilter = self._compute_influence(
-            self._kvectors
+            self._kvectors, cell=self.cell, ns_mesh=self.ns_mesh
         ) * self.kernel.kernel_from_k_sq(self._k_sq)
 
-    def _compute_influence(self, kvectors: torch.Tensor) -> torch.Tensor:
+    def _compute_influence(
+        self,
+        kvectors: torch.Tensor,
+        cell: torch.Tensor | None = None,
+        ns_mesh: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if cell is None:
+            cell = self.cell
+        if ns_mesh is None:
+            ns_mesh = self.ns_mesh
+
         # The assignment function acts along the lattice vectors, so it depends on the
         # phase of k across one mesh cell along each of them, k·a_i / n_i. The Cartesian
         # components of k only coincide with this for cells aligned with the axes.
-        U2 = self._charge_assignment(kvectors @ self.cell.T / self.ns_mesh)
+        U2 = self._charge_assignment(kvectors @ cell.T / ns_mesh)
         if self.mode == 0:
             # special (much simpler) case for point-charge potentials
             masked = torch.where(U2 == 0, 1.0, U2)
             return torch.where(U2 == 0, 0.0, torch.reciprocal(masked))
 
-        cell_dimensions = torch.linalg.norm(self.cell, dim=1)
-        actual_mesh_spacing = (cell_dimensions / self.ns_mesh).reshape(1, 1, 1, 3)
+        cell_dimensions = torch.linalg.norm(cell, dim=1)
+        actual_mesh_spacing = (cell_dimensions / ns_mesh).reshape(1, 1, 1, 3)
         kh = kvectors * actual_mesh_spacing
         D = self._differential_operator(kh, actual_mesh_spacing)
         D_to_4mode = torch.linalg.norm(D, dim=-1) ** (4 * self.mode)
