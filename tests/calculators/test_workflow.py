@@ -21,7 +21,7 @@ from torchpme import (
 from torchpme.prefactors import kcalmol_A
 
 sys.path.append(str(Path(__file__).parents[1]))
-from helpers import DEVICES, DTYPES
+from helpers import DEVICES, DTYPES, requires_torchscript
 
 SMEARING = 1
 LR_WAVELENGTH = SMEARING / 4
@@ -134,6 +134,7 @@ class TestWorkflow:
         calculator.to(device=device, dtype=dtype)
         self.check_operation(calculator=calculator, device=device, dtype=dtype)
 
+    @requires_torchscript
     def test_operation_as_torch_script(self, CalculatorClass, params, device, dtype):
         """Run `check_operation` as a compiled torch script module."""
         calculator = CalculatorClass(**params)
@@ -152,6 +153,7 @@ class TestWorkflow:
         compiled = torch.compile(calculator)
         self.check_operation(calculator=compiled, device=device, dtype=dtype)
 
+    @requires_torchscript
     def test_save_load(self, CalculatorClass, params, device, dtype):
         """Test if the calculator can be saved and loaded."""
         calculator = CalculatorClass(**params)
@@ -235,6 +237,7 @@ class TestWorkflow:
                 rtol=1e-3,
             )
 
+    @requires_torchscript
     def test_potential_and_calculator_incompatability(
         self,
         CalculatorClass,
@@ -361,6 +364,7 @@ class TestInversePowerLawWorkflow:
                 reference.forward(*system, periodic=periodic),
             )
 
+    @requires_torchscript
     def test_operation_as_torch_script(self, CalculatorClass, params, device, dtype):
         """Run `check_operation` as a compiled torch script module."""
         calculator = CalculatorClass(**params)
@@ -368,6 +372,7 @@ class TestInversePowerLawWorkflow:
         scripted = torch.jit.script(calculator)
         self.check_operation(scripted, calculator, device=device, dtype=dtype)
 
+    @requires_torchscript
     def test_save_load(self, CalculatorClass, params, device, dtype):
         """Run `check_operation` on a saved and loaded torch script module."""
         calculator = CalculatorClass(**params)

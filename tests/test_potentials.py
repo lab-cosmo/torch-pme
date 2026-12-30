@@ -1,5 +1,6 @@
 import pytest
 import torch
+from helpers import requires_torchscript
 from scipy.special import expi
 from torch.special import erf, erfc
 from torch.testing import assert_close
@@ -555,6 +556,7 @@ def test_spline_potential_vs_coulomb():
         ),
     ],
 )
+@requires_torchscript
 def test_potentials_jit(potpars):
     pot, pars = potpars
 
@@ -716,6 +718,7 @@ def test_combined_ewald_periodic_correction(periodic, neutral):
 
 
 @pytest.mark.parametrize("smearing", smearinges)
+@requires_torchscript
 def test_combined_potentials_jit(smearing):
     # make a separate test as pytest.mark.parametrize does not work with
     # torch.jit.script for combined potentials

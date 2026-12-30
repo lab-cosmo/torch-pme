@@ -1,5 +1,8 @@
 """Tests for `kspace_filter` classes"""
 
+import sys
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -9,6 +12,9 @@ from torchpme.lib import (
     MeshInterpolator,
     generate_kvectors_for_mesh,
 )
+
+sys.path.append(str(Path(__file__).parents[1]))
+from helpers import requires_torchscript
 
 
 class TestKernel:
@@ -36,6 +42,7 @@ class TestKernel:
 
         my_krn.kernel_from_k_sq(k_sq)
 
+    @requires_torchscript
     def test_kernel_jitting(self):
         # pytorch
         my_krn = self.DemoKernel(1.0)

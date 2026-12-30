@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 
+import pytest
 import torch
 from vesin import NeighborList
 
@@ -14,6 +15,9 @@ COULOMB_TEST_FRAMES = EXAMPLES / "coulomb_test_frames.xyz"
 DIPOLES_TEST_FRAMES = EXAMPLES / "dipoles_test_frames.xyz"
 DEVICES = ["cpu", torch.device("cpu")] + torch.cuda.is_available() * ["cuda"]
 DTYPES = [torch.float32, torch.float64]
+requires_torchscript = pytest.mark.skipif(
+    not hasattr(torch.jit, "script"), reason="torch >= 2.16 removed TorchScript"
+)
 
 
 def define_crystal(crystal_name="CsCl", dtype=None, device=None):

@@ -36,6 +36,23 @@ jobs:
     - name: run Python minimal tests
       run: tox -e tests-min
 
+  # The other jobs skip the TorchScript tests once they resolve torch >= 2.16.
+  # Remove this job when dropping TorchScript support.
+  torchscript:
+    runs-on: ubuntu-26.04
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.14"
+    - run: python -m pip install tox
+    - name: run TorchScript tests
+      run: tox -e tests-torchscript
+
   all:
     runs-on: ${{ matrix.os }}
     strategy:

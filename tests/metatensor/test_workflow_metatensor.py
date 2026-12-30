@@ -11,7 +11,7 @@ from packaging import version
 import torchpme
 
 sys.path.append(str(Path(__file__).parents[1]))
-from helpers import DEVICES, DTYPES
+from helpers import DEVICES, DTYPES, requires_torchscript
 
 mts_torch = pytest.importorskip("metatensor.torch")
 mta_torch = pytest.importorskip("metatomic.torch")
@@ -118,6 +118,7 @@ class TestWorkflow:
         calculator.to(device=device, dtype=dtype)
         self.check_operation(calculator=calculator, device=device, dtype=dtype)
 
+    @requires_torchscript
     def test_operation_as_torch_script(self, CalculatorClass, params, device, dtype):
         """Run `check_operation` as a compiled torch script module."""
         calculator = CalculatorClass(**params)
@@ -125,6 +126,7 @@ class TestWorkflow:
         scripted = torch.jit.script(calculator)
         self.check_operation(calculator=scripted, device=device, dtype=dtype)
 
+    @requires_torchscript
     def test_save_load(self, CalculatorClass, params, device, dtype):
         """Save and load a compiled torch script module."""
         calculator = CalculatorClass(**params)

@@ -15,6 +15,7 @@ from helpers import (
     DTYPES,
     compute_distances,
     neighbor_list,
+    requires_torchscript,
 )
 
 frames = read(DIPOLES_TEST_FRAMES, ":3")
@@ -96,6 +97,7 @@ class TestDipoles:
         expected_result = sr_potential.to(dtype=dtype, device=device)
         torch.testing.assert_close(result, expected_result)
 
+    @requires_torchscript
     def test_magnetostatic_ewald_torch_script(self, device, dtype):
         """The scripted calculator gives the same potential as the eager one."""
         calculator = CalculatorDipole(
